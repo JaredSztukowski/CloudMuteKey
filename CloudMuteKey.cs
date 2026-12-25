@@ -13,6 +13,7 @@ internal sealed class CloudMuteKey : Form, IMessageFilter
     private readonly Label status = new Label(), binding = new Label(), feedback = new Label();
     private readonly Button record = new Button(), save = new Button(), cancel = new Button();
     private readonly CheckBox enabled = new CheckBox();
+    private readonly Keys[] choices = System.Linq.Enumerable.ToArray(Shortcut.Choices());
     private readonly ComboBox presets = new ComboBox();
     private readonly string settings = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -37,30 +38,35 @@ internal sealed class CloudMuteKey : Form, IMessageFilter
         Font = new Font("Segoe UI", 10);
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
-        ClientSize = new Size(490, 326);
+        ClientSize = new Size(570, 326);
         BackColor = Color.White;
         Icon = SystemIcons.Application;
         Place(new Label { Font = new Font(Font, FontStyle.Bold) },
             "HyperX Cloud III S Wireless", 20, 18, 285, 26);
         Place(status, "Checking USB receiver...", 20, 46, 450, 26);
         status.ForeColor = Color.Teal;
-        Place(enabled, "Enable keybind", 327, 15, 150, 30);
+        Place(enabled, "Enable keybind", 407, 15, 150, 30);
         enabled.Checked = true;
         binding.Font = new Font("Segoe UI", 15, FontStyle.Bold);
         binding.AutoEllipsis = true;
-        Place(binding, "", 20, 85, 452, 42);
+        Place(binding, "", 20, 85, 530, 42);
         Place(record, "Record shortcut", 20, 138, 150, 37);
         presets.DropDownStyle = ComboBoxStyle.DropDownList;
-        Place(presets, "", 180, 142, 112, 31);
-        presets.Items.Add("Presets");
-        for (int i = 13; i <= 24; i++) presets.Items.Add("F" + i);
+        Place(presets, "", 180, 142, 190, 31);
+        presets.AccessibleName = "Choose a key";
+        presets.DropDownWidth = 260;
+        presets.MaxDropDownItems = 16;
+        presets.IntegralHeight = false;
+        presets.DropDownHeight = 320;
+        presets.Items.Add("Choose a key");
+        foreach (Keys key in choices) presets.Items.Add(Shortcut.Name(key));
         presets.SelectedIndex = 0;
-        Place(save, "Save", 303, 138, 76, 37);
-        Place(cancel, "Cancel", 389, 138, 81, 37);
-        Place(feedback, "", 20, 193, 450, 55);
+        Place(save, "Save", 383, 138, 76, 37);
+        Place(cancel, "Cancel", 469, 138, 81, 37);
+        Place(feedback, "", 20, 193, 530, 55);
         Place(new Label { ForeColor = Color.DimGray }, "Closing exits the app.", 20, 273, 240, 30);
         var hide = new Button();
-        Place(hide, "Hide to tray", 332, 264, 138, 38);
+        Place(hide, "Hide to tray", 412, 264, 138, 38);
 
         string initial = "Each mute or unmute sends one shortcut.";
         try { if (File.Exists(settings)) active = Shortcut.Parse(File.ReadAllText(settings)); }
@@ -74,7 +80,7 @@ internal sealed class CloudMuteKey : Form, IMessageFilter
         };
         presets.SelectionChangeCommitted += delegate {
             if (presets.SelectedIndex == 0) return;
-            pending = Shortcut.Parse(presets.SelectedItem.ToString());
+            pending = new[] { choices[presets.SelectedIndex - 1] };
             presets.SelectedIndex = 0;
             RefreshBinding("Click Save to apply this shortcut.");
         };
@@ -139,7 +145,7 @@ internal sealed class CloudMuteKey : Form, IMessageFilter
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(settings));
-            File.WriteAllText(settings, string.Join("+", pending));
+            File.WriteAllText(settings, Shortcut.Serialize(pending));
         }
         catch (IOException) { feedback.Text = "Could not write settings. Try again."; return; }
         catch (UnauthorizedAccessException) { feedback.Text = "Access denied saving settings."; return; }
@@ -153,12 +159,15 @@ internal sealed class CloudMuteKey : Form, IMessageFilter
         if (recorder == null || !ContainsFocus) return false;
         bool down = message.Msg == 0x100 || message.Msg == 0x104;
         if (!down && message.Msg != 0x101 && message.Msg != 0x105) return false;
-        if (recorder.Feed((Keys)message.WParam.ToInt32(), down))
+        Keys key = Shortcut.FromMessage(message.WParam.ToInt32(), message.LParam.ToInt64());
+        if (recorder.Feed(key, down))
         {
             pending = recorder.Chord.ToArray();
             recorder = null;
             RefreshBinding("Click Save to apply, or Cancel to keep your previous shortcut.");
         }
+        else if (recorder.Rejected)
+            ResetEditor("Unsupported key. Function keys stop at F13. Your shortcut is unchanged.");
         else if (recorder.Chord.Count > 0) binding.Text = Shortcut.Display(recorder.Chord);
         return true;
     }
@@ -191,3 +200,4 @@ internal sealed class CloudMuteKey : Form, IMessageFilter
         }
     }
 }
+
