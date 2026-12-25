@@ -52,7 +52,7 @@ internal sealed class Receiver
             return "Retrying receiver scan...";
         var devices = new Device[count];
         uint read = GetRawInputDeviceList(devices, ref count, size);
-        if (read == uint.MaxValue) return "Retrying receiver scan...";
+        if (read == uint.MaxValue || read > devices.Length) return "Retrying receiver scan...";
 
         var found = new HashSet<IntPtr>();
         for (int i = 0; i < read; i++)
@@ -86,7 +86,7 @@ internal sealed class Receiver
 
     internal static bool? Decode(byte[] data, int offset, int length)
     {
-        if (length < 6 || offset < 0 || offset > data.Length - length ||
+        if (data == null || length < 6 || offset < 0 || offset > data.Length - length ||
             data[offset] != 0x0d || data[offset + 1] != 2 || data[offset + 2] != 3 ||
             data[offset + 3] != 0 || data[offset + 4] != 3 || data[offset + 5] > 1)
             return null;
@@ -97,15 +97,16 @@ internal sealed class Receiver
     {
         const int header = 24; // RAWINPUTHEADER on x64
         uint length = 0;
-        GetRawInputData(input, RawInput, null, ref length, header);
+        if (GetRawInputData(input, RawInput, null, ref length, header) != 0) return;
         if (length < header + 8 || length > 65536) return;
         var data = new byte[length];
         if (GetRawInputData(input, RawInput, data, ref length, header) != data.Length) return;
+        if (BitConverter.ToUInt32(data, 0) != Hid || BitConverter.ToUInt32(data, 4) != length) return;
         var handle = new IntPtr(BitConverter.ToInt64(data, 8));
         if (!states.ContainsKey(handle)) return;
         int size = BitConverter.ToInt32(data, header);
         int count = BitConverter.ToInt32(data, header + 4);
-        if (size < 6 || count > (data.Length - header - 8) / size) return;
+        if (size < 6 || count <= 0 || count > (data.Length - header - 8) / size) return;
         for (int i = 0; i < count; i++)
         {
             bool? state = Decode(data, header + 8 + i * size, size);

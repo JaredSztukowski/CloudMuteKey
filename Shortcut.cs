@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -61,21 +62,47 @@ internal static class Shortcut
             key != Keys.ProcessKey && Enum.IsDefined(typeof(Keys), key);
     }
 
+    // A saved setting is one chord, never an arbitrary sequence or numeric enum.
+    internal const int MaxKeys = 8;
+    private const int MaxBytes = 512;
+
+    internal static Keys[] Load(string path)
+    {
+        using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            if (stream.Length > MaxBytes) return null;
+            using (var reader = new StreamReader(stream))
+            {
+                var buffer = new char[MaxBytes + 1];
+                int length = reader.ReadBlock(buffer, 0, buffer.Length);
+                return Parse(new string(buffer, 0, length));
+            }
+        }
+    }
+
     internal static Keys[] Parse(string text)
     {
+        if (string.IsNullOrWhiteSpace(text) || text.Length > MaxBytes) return null;
         var keys = new List<Keys>();
         foreach (string part in text.Trim().Split('+'))
         {
+            if (keys.Count >= MaxKeys) return null;
             Keys key;
-            if (part.Trim() == "NumpadEnter") key = NumpadEnter;
-            else if (!Enum.TryParse(part.Trim(), out key)) return new[] { Keys.F13 };
-            if (!Valid(key) || keys.Contains(key))
-                return new[] { Keys.F13 };
+            string token = part.Trim();
+            if (token == "NumpadEnter") key = NumpadEnter;
+            else if (!Enum.IsDefined(typeof(Keys), token) || !Enum.TryParse(token, out key))
+                return null;
+            if (!Valid(key) || keys.Contains(key)) return null;
             keys.Add(key);
         }
         return keys.ToArray();
     }
 
+    private static bool ValidChord(Keys[] keys)
+    {
+        return keys != null && keys.Length > 0 && keys.Length <= MaxKeys &&
+            keys.All(Valid) && keys.Distinct().Count() == keys.Length;
+    }
     internal static string Serialize(IEnumerable<Keys> keys)
     {
         return string.Join("+", keys.Select(k => k == NumpadEnter ? "NumpadEnter" : k.ToString()));
@@ -159,7 +186,7 @@ internal static class Shortcut
 
     internal static Input[] Build(Keys[] keys)
     {
-        if (!keys.All(Valid)) return new Input[0];
+        if (!ValidChord(keys)) return new Input[0];
         var events = new Input[keys.Length * 2];
         for (int i = 0; i < keys.Length; ++i)
         {
@@ -176,12 +203,18 @@ internal static class Shortcut
         return events;
     }
 
+    internal static bool CanSend(Keys[] keys, Func<Keys, bool> isDown)
+    {
+        // An extra modifier can turn a harmless key into a different command.
+        // Skipping the whole chord also avoids releasing a physically held key.
+        var modifiers = new[] { Keys.ControlKey, Keys.Menu, Keys.ShiftKey, Keys.LWin, Keys.RWin };
+        return ValidChord(keys) && !modifiers.Any(isDown) && !keys.Select(VirtualKey).Any(isDown);
+    }
+
     internal static bool Send(Keys[] keys)
     {
-        if (!keys.All(Valid)) return false;
-        // Never release a key the user was already holding.
-        var events = Build(keys.Where(k => GetAsyncKeyState((int)VirtualKey(k)) >= 0).ToArray());
-        if (events.Length == 0) return false;
+        if (!CanSend(keys, key => GetAsyncKeyState((int)key) < 0)) return false;
+        var events = Build(keys);
         uint sent = SendInput((uint)events.Length, events, 40);
         if (sent == events.Length) return true;
         if (sent > 0)
@@ -205,7 +238,7 @@ internal sealed class Recorder
     internal bool Feed(Keys key, bool down)
     {
         if (Rejected) return false;
-        if (!Shortcut.Valid(key))
+        if (!Shortcut.Valid(key) || (Chord.Count >= Shortcut.MaxKeys && !Chord.Contains(key)))
         {
             if (down) { Rejected = true; Chord.Clear(); held.Clear(); }
             return false;
@@ -219,6 +252,3 @@ internal sealed class Recorder
         return held.Remove(key) && held.Count == 0;
     }
 }
-
-
-

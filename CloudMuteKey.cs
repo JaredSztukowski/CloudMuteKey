@@ -69,10 +69,20 @@ internal sealed class CloudMuteKey : Form, IMessageFilter
         Place(hide, "Hide to tray", 412, 264, 138, 38);
 
         string initial = "Each mute or unmute sends one shortcut.";
-        try { if (File.Exists(settings)) active = Shortcut.Parse(File.ReadAllText(settings)); }
-        catch (IOException) { initial = "Could not load settings. Using F13."; }
-        catch (UnauthorizedAccessException) { initial = "Could not load settings. Using F13."; }
-
+        try
+        {
+            var saved = Shortcut.Load(settings);
+            if (saved == null)
+            {
+                enabled.Checked = false;
+                initial = "Invalid shortcut. Output paused. Choose a shortcut, save it and enable output.";
+            }
+            else active = saved;
+        }
+        catch (FileNotFoundException) { } // First launch
+        catch (DirectoryNotFoundException) { }
+        catch (IOException) { enabled.Checked = false; initial = "Cannot read settings. Output paused."; }
+        catch (UnauthorizedAccessException) { enabled.Checked = false; initial = "Cannot access settings. Output paused."; }
         record.Click += delegate {
             pending = null;
             recorder = new Recorder();
@@ -150,7 +160,7 @@ internal sealed class CloudMuteKey : Form, IMessageFilter
         catch (IOException) { feedback.Text = "Could not write settings. Try again."; return; }
         catch (UnauthorizedAccessException) { feedback.Text = "Access denied saving settings."; return; }
         active = pending;
-        ResetEditor("Shortcut saved.");
+        ResetEditor(enabled.Checked ? "Shortcut saved." : "Saved. Check Enable keybind to resume.");
     }
 
     public bool PreFilterMessage(ref Message message)
@@ -159,7 +169,9 @@ internal sealed class CloudMuteKey : Form, IMessageFilter
         if (recorder == null || !ContainsFocus) return false;
         bool down = message.Msg == 0x100 || message.Msg == 0x104;
         if (!down && message.Msg != 0x101 && message.Msg != 0x105) return false;
-        Keys key = Shortcut.FromMessage(message.WParam.ToInt32(), message.LParam.ToInt64());
+        long code = message.WParam.ToInt64();
+        Keys key = code >= 0 && code < 256
+            ? Shortcut.FromMessage((int)code, message.LParam.ToInt64()) : Keys.None;
         if (recorder.Feed(key, down))
         {
             pending = recorder.Chord.ToArray();
@@ -167,7 +179,7 @@ internal sealed class CloudMuteKey : Form, IMessageFilter
             RefreshBinding("Click Save to apply, or Cancel to keep your previous shortcut.");
         }
         else if (recorder.Rejected)
-            ResetEditor("Unsupported key. Function keys stop at F13. Your shortcut is unchanged.");
+            ResetEditor("Use up to 8 keys and function keys through F13. Shortcut unchanged.");
         else if (recorder.Chord.Count > 0) binding.Text = Shortcut.Display(recorder.Chord);
         return true;
     }
@@ -176,7 +188,7 @@ internal sealed class CloudMuteKey : Form, IMessageFilter
     {
         if (!enabled.Checked || recorder != null || pending != null) return;
         feedback.Text = (muted ? "Muted" : "Unmuted") + " at " + DateTime.Now.ToLongTimeString()
-            + (Shortcut.Send(active) ? "   /   Sent " + Shortcut.Display(active) : "   /   Shortcut skipped or blocked.");
+            + (Shortcut.Send(active) ? "   /   Sent " + Shortcut.Display(active) : "   /   Skipped. Release held keys or check app permissions.");
     }
 
     protected override void WndProc(ref Message message)
@@ -200,4 +212,3 @@ internal sealed class CloudMuteKey : Form, IMessageFilter
         }
     }
 }
-
